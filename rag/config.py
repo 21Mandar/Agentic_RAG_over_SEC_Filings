@@ -109,3 +109,25 @@ def chat():
 CF_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 CF_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN") or os.getenv("CLOUDFLARE_API_KEY")
 DECISION_MODEL = "clef-flash"       # or "clef", slower and a little more accurate
+
+
+# Where the dense vectors live. Same chunks and the same qwen3 embeddings
+# either way, so when a number moves it can only be the vector store.
+#
+#   pinecone    the original serverless index (dada2-1024).
+#   databricks  a Delta table in Unity Catalog, synced into a Databricks
+#               Vector Search index. Built by the scripts in dbx/.
+VECTOR_STORE = os.getenv("VECTOR_STORE", "pinecone")
+
+# Unity Catalog names. Free Edition creates a catalog called "workspace".
+DBX_CATALOG = os.getenv("DBX_CATALOG", "workspace")
+DBX_SCHEMA = os.getenv("DBX_SCHEMA", "sec_rag")
+DBX_VOLUME = os.getenv("DBX_VOLUME", "raw")
+DBX_CHUNKS_TABLE = f"{DBX_CATALOG}.{DBX_SCHEMA}.chunks"
+DBX_FINANCIALS_TABLE = f"{DBX_CATALOG}.{DBX_SCHEMA}.financials"
+DBX_INDEX = f"{DBX_CATALOG}.{DBX_SCHEMA}.chunks_index"
+DBX_VS_ENDPOINT = os.getenv("DBX_VS_ENDPOINT", "sec-rag-vs")
+DBX_EXPERIMENT = os.getenv("DBX_EXPERIMENT", "/Shared/sec-rag")
+# Agent traces go to their own experiment, stored in Unity Catalog tables in
+# DBX_CATALOG.DBX_SCHEMA (see rag/tracing.py).
+DBX_TRACE_EXPERIMENT = os.getenv("DBX_TRACE_EXPERIMENT", "/Shared/sec-rag-agent")

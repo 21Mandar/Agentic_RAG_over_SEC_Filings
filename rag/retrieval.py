@@ -16,6 +16,7 @@ import cohere
 from pydantic import BaseModel, Field
 
 from . import config
+from .tracing import span
 from .util import retry
 
 
@@ -154,11 +155,16 @@ def rrf(rankings, k=config.RRF_K):
 # --------------------------------------------------------------- the retrieval
 # dense() is plain vector search, the building block for the rest.
 
+@span("RETRIEVER", name="vector_search")
 def dense(query, k, where=None):
+    if config.VECTOR_STORE == "databricks":
+        from . import databricks_store
+        return databricks_store.dense(query, k, where)
     hits = vector_store().similarity_search(query, k=k, filter=where)
     return [(h.metadata["source"], h.page_content) for h in hits]
 
 
+@span("RETRIEVER", name="bm25")
 def lexical(query, k):
     """BM25. Scores every chunk once, then takes the top k."""
     scores = bm25().get_scores(query.lower().split())
@@ -186,6 +192,7 @@ def rerank_cohere(question, passages, top_n):
 
 
 
+@span("RERANKER", name="cohere_rerank")
 def rerank(question, passages, top_n=config.K):
     """Cohere reranks the pool. Needs COHERE_API_KEY in .env."""
     return rerank_cohere(question, passages, top_n)

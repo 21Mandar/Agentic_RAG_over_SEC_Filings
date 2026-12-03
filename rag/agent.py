@@ -20,7 +20,7 @@ from typing import Annotated, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
-from . import config, decide as decision, retrieval
+from . import config, decide as decision, retrieval, tracing
 from .util import retry, text_of
 
 MAX_ATTEMPTS = 3
@@ -309,6 +309,7 @@ def build_graph():
     g.add_edge("answer", END)
     return g.compile()
 
+@tracing.span("AGENT", name="sec_filings_agent")
 def run(question, policy: Policy = DEFAULT_POLICY):
     """The whole final state, for tracing and cost accounting: the answer, the
     verdict and its probabilities, attempts, chat and decision calls, and
@@ -318,6 +319,11 @@ def run(question, policy: Policy = DEFAULT_POLICY):
                                   "chat_calls": 0, "decision_calls": 0,
                                   "policy": policy})
     state["seconds"] = time.time() - start
+    tracing.tag_trace(vector_store=config.VECTOR_STORE,
+                      policy="legacy" if policy == LEGACY else "default",
+                      scope=state.get("scope"), verdict=state.get("verdict"),
+                      attempts=state.get("attempts"), chat_calls=state.get("chat_calls"),
+                      decision_calls=state.get("decision_calls"))
     return state
 
 
