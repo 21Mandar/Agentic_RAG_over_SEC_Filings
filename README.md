@@ -2,6 +2,8 @@
 
 An agentic retrieval-augmented generation (RAG) system that answers questions about the annual 10-K filings of **NVIDIA, AMD and Micron**. A small decision model routes each question and checks whether the retrieved passages actually answer it. When they don't, the agent retries with a stronger search or breaks the question into sub-questions. Answers cite the filing sections they came from.
 
+The same agent runs on two stacks. By default it searches Pinecone. It can also use **Databricks**: Delta tables in Unity Catalog, a Vector Search index and MLflow tracing (see [Running on Databricks](#running-on-databricks)).
+
 ```
 Deployed app: https://sec-filings-agent-pmtr.onrender.com
 ```
@@ -29,6 +31,7 @@ route (decision model) ─┬─> lookup (figure questions → XBRL financials) 
 - **Two tools** are exposed to the agent:
   - `search_filings` runs the diagnosing retrieval graph.
   - `financial_fact` reads exact figures from the XBRL financials files.
+- **Vector store** is set by `VECTOR_STORE`: `pinecone` (default) or `databricks`. Every strategy goes through one `dense()` function, so switching stores changes nothing else in the agent.
 
 ### Retrieval strategies
 
@@ -36,7 +39,7 @@ Each strategy adds one idea to the one before it, so the comparison stays fair. 
 
 | Strategy | Adds |
 |---|---|
-| `baseline` | Dense vector search over Pinecone |
+| `baseline` | Dense vector search (Pinecone or Databricks Vector Search) |
 | `with_filter` | A metadata filter (company, year, section) extracted from the question |
 | `filter_rrf` | Multi-query: 4 LLM rewrites fused with Reciprocal Rank Fusion (constant 60) |
 | `filter_rrf_rerank` | Cohere `rerank-v3.5` reorders a pool of 10 down to 5 |
@@ -51,7 +54,7 @@ Each strategy adds one idea to the one before it, so the comparison stays fair. 
 - **27 section files:** Item 1 (Business), Item 1A (Risk Factors) and Item 7 (MD&A) from 9 10-K filings: NVIDIA, AMD and Micron, 3 fiscal years each.
 - **3 XBRL financials files:** structured figures from EDGAR.
 - **`corpus/manifest.csv`:** company, year, section and SEC source URL for every file.
-- **Index:** chunks of 1200 characters with 150 overlap, embedded with `qwen3-embedding-0.6b` (1024 dimensions) in Pinecone index `dada2-1024`.
+- **Index:** chunks of 1200 characters with 150 overlap, embedded with `qwen3-embedding-0.6b` (1024 dimensions) in Pinecone index `dada2-1024`. The same 2,124 chunks and vectors are also in the Delta table `workspace.sec_rag.chunks` and its Vector Search index.
 
 ## Evaluation
 
@@ -118,6 +121,43 @@ It runs `ladder`, `diagnosis-legacy` and `diagnosis-fixed` over all 34 questions
 - The corpus is nine 10-K filings (three companies, three years). Results on this corpus say little about other document types.
 - The thresholds (`sufficient_min = 0.7`, `ABSENT_SURE = 0.8`) were set by judgment and not tuned. `Policy` takes them as parameters so they can be swept.
 
+## Running on Databricks
+
+The retrieval layer was moved to Databricks Free Edition to compare the same agent on a second stack. The chunks and the embedding model are the same as in Pinecone, so any difference in the numbers comes from the vector store alone.
+
+- **Delta Lake + Unity Catalog:** `chunks` (2,124 rows: text, company, year, section and the qwen3 embedding, with Change Data Feed on) and `financials` (the XBRL figures, one row per company, concept and period).
+- **Vector Search:** a Delta Sync index over `chunks`. Databricks reads the vectors from the table's `embedding` column instead of computing its own, so queries use the same qwen3 model as Pinecone. The sync is triggered manually, which is enough for a corpus that changes once a year.
+- **MLflow experiments:** `dbx/compare_retrieval.py` logs one run per store, strategy and question set, with recall@k, MRR, latency and a per-question table.
+- **MLflow tracing:** stored in Unity Catalog tables. LangChain autologging covers the graph nodes and the Gemini calls, and manual spans cover what autologging can't see: vector search, BM25, the Cohere reranker and the decision model. Each trace is tagged with the vector store, policy, verdict and call counts. Tracing turns on only when `DATABRICKS_HOST` is set and mlflow is installed, so the Render app is unchanged.
+
+### Pinecone vs Databricks
+
+Baseline strategy (no filter, query rewrites or reranker, and so no chat-model calls), k = 5, one run each:
+
+| Question set | Store | Recall@5 | MRR | Median latency |
+|---|---|---|---|---|
+| specific (14) | Pinecone | 0.71 | 0.43 | 685 ms |
+| specific (14) | Databricks | 0.71 | 0.43 | 696 ms |
+| comparative (10) | Pinecone | 0.48 | 0.40 | 621 ms |
+| comparative (10) | Databricks | 0.48 | 0.38 | 709 ms |
+
+Both stores return the same files. The one MRR difference is a near-tie in the comparative set ranked in the other order. Most of the latency is the Cloudflare call that embeds each query, which both stores make, so these numbers don't separate the two stores' speed.
+
+A traced run of one question on Databricks shows where the time goes. The first Gemini call, which extracts the filter, took about 8.5 s of a 25 s run, while each vector search took 0.5–0.7 s.
+
+### Run it
+
+```bash
+pip install -r requirements-databricks.txt
+# add DATABRICKS_HOST and DATABRICKS_TOKEN to .env
+python -m dbx.load_delta          # chunk, embed, load the Delta tables
+python -m dbx.build_index         # Vector Search endpoint and index
+python -m dbx.compare_retrieval   # Pinecone vs Databricks, logged to MLflow
+python -m dbx.trace_question "What did Micron say about HBM demand in fiscal 2025?"
+```
+
+Set `VECTOR_STORE=databricks` to run the app or the benchmark on Databricks. [`dbx/README.md`](dbx/README.md) covers setup and the Free Edition limits.
+
 ## Repository layout
 
 ```
@@ -133,6 +173,11 @@ rag/
   embed.py          Cloudflare embeddings client
   evaluate.py       Metrics, judges, citation recall and cost accounting
   util.py           Rate-limit-aware retry helper
+  chunks.py         Chunk and financials tables, built as the index was
+  databricks_store.py  Dense search against Databricks Vector Search
+  tracing.py        MLflow tracing (no-op unless DATABRICKS_HOST is set)
+dbx/                Databricks scripts: Delta load, index, comparison, tracing
+requirements-databricks.txt  Extra packages for the Databricks path
 DADA2_0*.ipynb      The build-up in order: corpus and index (01), retrieval
                     strategies (02), the agent (03) and the evaluation (04)
 figures/            Architecture and graph diagrams used by the notebooks
@@ -158,6 +203,7 @@ render.yaml         Render Blueprint
 | `CLOUDFLARE_API_TOKEN` | Decision model and embeddings (Workers AI permission) |
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account |
 | `COHERE_API_KEY` | `rerank-v3.5` reranker |
+| `DATABRICKS_HOST`, `DATABRICKS_TOKEN` | Optional: Databricks workspace URL and personal access token, for `VECTOR_STORE=databricks`, the `dbx/` scripts and tracing |
 
 ### Run locally
 
@@ -177,7 +223,7 @@ pip install pytest
 python -m pytest -q
 ```
 
-The suite is offline: the decision model, retrieval and chat model are faked, so it needs no API keys. It covers the verdict policy, routing, the graph end to end with a scripted decision model, the retrieval metrics, the judges and the benchmark's aggregation. CI runs it on every push and pull request.
+The suite is offline: the decision model, retrieval and chat model are faked, so it needs no API keys. It covers the verdict policy, routing, the graph end to end with a scripted decision model, the retrieval metrics, the judges, the benchmark's aggregation, the Databricks filter translation and chunk table, and the tracing switch. It does not need the Databricks packages or mlflow. CI runs it on every push and pull request.
 
 ### Deploy to Render
 
@@ -185,4 +231,4 @@ The suite is offline: the decision model, retrieval and chat model are faked, so
 
 ## Tech stack
 
-Python · LangChain · LangGraph · Gemini · Cloudflare Workers AI · Pinecone · Cohere · BM25 · Gradio · Render
+Python · LangChain · LangGraph · Gemini · Cloudflare Workers AI · Pinecone · Databricks (Delta Lake, Unity Catalog, Vector Search) · MLflow · Cohere · BM25 · Gradio · Render
