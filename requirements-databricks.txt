@@ -1,0 +1,6 @@
+# Extra packages for the Databricks path (dbx/ scripts and VECTOR_STORE=databricks).
+-r requirements.txt
+databricks-sdk>=0.60
+databricks-ai-search>=0.83
+mlflow>=3.5
+pyarrow>=18

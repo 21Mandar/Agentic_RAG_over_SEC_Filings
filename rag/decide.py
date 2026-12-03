@@ -19,6 +19,7 @@ import os
 import requests
 
 from . import config
+from .tracing import span
 
 API = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/cloudflare/{model}"
 
@@ -71,6 +72,7 @@ SCOPES = {
 }
 
 
+@span("LLM", name="decision_route")
 def scope(question):
     """What kind of question is this? Returns (choice, probabilities)."""
     a = decide(question, {"scope": {
@@ -89,6 +91,7 @@ VERDICTS = {
 }
 
 
+@span("LLM", name="decision_diagnose")
 def diagnose(question, passages):
     """Do these passages answer the question, and if not, why not?
 

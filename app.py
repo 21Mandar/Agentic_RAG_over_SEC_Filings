@@ -9,7 +9,9 @@ conversation.
 import os
 
 from agentui import GradioUI
-from rag import agent, config
+from rag import agent, config, tracing
+
+tracing.enable()     # MLflow traces in Unity Catalog when DATABRICKS_HOST is set; else a no-op
 
 demo = GradioUI(
     agent.build_agent(),
